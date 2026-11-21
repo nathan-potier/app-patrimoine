@@ -192,10 +192,13 @@ function loadDashboardData(userId) {
 
     unsubscribeBudgets = onSnapshot(query(collection(db, `users/${userId}/budgets`)), (snapshot) => { budgetsMap = {}; snapshot.forEach(d => { budgetsMap[d.data().category] = d.data().limit; }); renderBudgetsManager(); renderTransactions(); });
 
-    const renderTransactions = () => {
+const renderTransactions = () => {
         totalLiquidites = 0; let htmlList = ''; let balances = {};
         userAccountsList.forEach(name => balances[name] = 0);
-        let monthIn = 0, monthOut = 0; let categoriesExpenses = {}; let detailedHtmlList = '';
+        let monthIn = 0, monthOut = 0;
+        let categoriesExpenses = {}; // Uniquement les dépenses (pour le camembert)
+        let categoriesTotals = {};   // Revenus + Dépenses (pour "Où va mon argent ?")
+        let detailedHtmlList = '';
         const viewedMonth = viewedDate.getMonth(); const viewedYear = viewedDate.getFullYear();
         if (document.getElementById('current-month-badge')) { const monthName = viewedDate.toLocaleString('fr-FR', { month: 'long', year: 'numeric' }); setEl('current-month-badge', 'innerText', monthName.charAt(0).toUpperCase() + monthName.slice(1)); }
 
@@ -225,8 +228,19 @@ function loadDashboardData(userId) {
                     if (data.from_account === "Compte Courant") monthOut += Math.abs(data.amount);
                     if (data.to_account === "Compte Courant") monthIn += Math.abs(data.amount);
                 } else {
-                    if (data.amount > 0) monthIn += data.amount;
-                    if (data.amount < 0) { monthOut += Math.abs(data.amount); const cat = data.category || 'Autre'; if (!categoriesExpenses[cat]) categoriesExpenses[cat] = 0; categoriesExpenses[cat] += Math.abs(data.amount); }
+                    const cat = data.category || 'Autre';
+                    const absVal = Math.abs(data.amount);
+                    if (!categoriesTotals[cat]) categoriesTotals[cat] = 0;
+                    categoriesTotals[cat] += absVal;
+
+                    if (data.amount > 0) {
+                        monthIn += data.amount;
+                    }
+                    if (data.amount < 0) {
+                        monthOut += absVal;
+                        if (!categoriesExpenses[cat]) categoriesExpenses[cat] = 0;
+                        categoriesExpenses[cat] += absVal;
+                    }
                 }
 
                 const safeData = encodeURIComponent(JSON.stringify({ label: data.label, type: data.type, amount: data.amount, account: data.account, from_account: data.from_account, to_account: data.to_account, category: data.category, frequency: data.frequency || "Ponctuel", dateISO: `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, '0')}-${String(txDate.getDate()).padStart(2, '0')}` }));
@@ -241,11 +255,20 @@ function loadDashboardData(userId) {
         
         setEl('month-in', 'innerText', formatEuro.format(monthIn));
         setEl('month-out', 'innerText', formatEuro.format(monthOut));
-        const epargne = monthIn - monthOut;
+
+        // 1. CAPACITÉ D'ÉPARGNE : Salaires prévus (Mensuels) - Dépenses prévues (Mensuelles)
+        const budgetSalaire = budgetsMap['Salaire'] || 0;
+        let budgetDepenses = 0;
+        Object.entries(budgetsMap).forEach(([cat, limit]) => {
+            if (cat !== 'Salaire' && limit > 0) {
+                budgetDepenses += limit;
+            }
+        });
+        const epargne = budgetSalaire - budgetDepenses;
         setEl('month-rest', 'innerText', formatEuro.format(epargne));
         setEl('month-rest', 'className', epargne >= 0 ? "amount highlight-green" : "amount highlight-red");
 
-        // MODIFICATION : Un virement mensuel vers un autre compte est maintenant géré comme une charge fixe !
+        // RESTE À VIVRE RÉEL
         const realizedLabels = new Set();
         globalTxDocs.forEach(t => { const d = t.data(); const dt = parseDate(d.date); if (dt.getMonth() === viewedMonth && dt.getFullYear() === viewedYear && (d.type === 'expense' || (d.type === 'transfer' && d.from_account === 'Compte Courant')) && d.frequency === 'Mensuel') realizedLabels.add(d.label); });
         const now = new Date(); const isHistory = viewedYear < now.getFullYear() || (viewedYear === now.getFullYear() && viewedMonth < now.getMonth());
@@ -258,14 +281,30 @@ function loadDashboardData(userId) {
         setEl('month-rest-reel', 'className', resteReel >= 0 ? "amount highlight-green" : "amount highlight-red");
         setEl('upcoming-charges', 'innerHTML', recurringCharges.length ? '<strong>Charges à venir :</strong> ' + recurringCharges.map(c => `${c.label}`).join(', ') : '<span class="text-muted">Aucune charge fixe restante.</span>');
 
-        const sortedCats = Object.entries(categoriesExpenses).sort((a, b) => b[1] - a[1]);
+        // 2. OÙ VA MON ARGENT ? (Inclut désormais Salaire + toutes les catégories)
+        const sortedCats = Object.entries(categoriesTotals).sort((a, b) => b[1] - a[1]);
         Object.keys(budgetsMap).forEach(cat => { if (!sortedCats.some(([c]) => c === cat)) sortedCats.push([cat, 0]); });
         sortedCats.sort((a, b) => b[1] - a[1]);
         let catHtml = '';
         sortedCats.forEach(([cat, amount]) => {
-            const limit = budgetsMap[cat] || 0; let fillClass = 'cat-progress-fill'; let labelRight, width;
-            if (limit > 0) { const ratio = amount / limit; width = Math.min(100, Math.round(ratio * 100)); if (ratio > 1) fillClass += ' gauge-red'; else if (ratio >= 0.8) fillClass += ' gauge-orange'; else fillClass += ' gauge-green'; labelRight = `${formatEuro.format(amount)} / ${formatEuro.format(limit)}`; } 
-            else { const percentage = monthOut > 0 ? Math.round((amount / monthOut) * 100) : 0; width = percentage; labelRight = `${formatEuro.format(amount)} (${percentage}%)`; }
+            const limit = budgetsMap[cat] || 0;
+            const isIncomeCat = cat === 'Salaire' || (!categoriesExpenses[cat] && amount > 0);
+            let fillClass = 'cat-progress-fill'; let labelRight, width;
+            if (limit > 0) {
+                const ratio = amount / limit;
+                width = Math.min(100, Math.round(ratio * 100));
+                if (isIncomeCat) fillClass += ' gauge-green';
+                else if (ratio > 1) fillClass += ' gauge-red';
+                else if (ratio >= 0.8) fillClass += ' gauge-orange';
+                else fillClass += ' gauge-green';
+                labelRight = `${formatEuro.format(amount)} / ${formatEuro.format(limit)}`;
+            } else {
+                const base = isIncomeCat ? monthIn : monthOut;
+                const percentage = base > 0 ? Math.round((amount / base) * 100) : 0;
+                width = Math.min(100, percentage);
+                if (isIncomeCat) fillClass += ' gauge-green';
+                labelRight = `${formatEuro.format(amount)} (${percentage}%)`;
+            }
             catHtml += `<div style="margin-bottom: 15px;"><div class="cat-header"><span>${cat}</span><span>${labelRight}</span></div><div class="cat-progress-bg"><div class="${fillClass}" style="width: ${width}%"></div></div></div>`;
         });
         setEl('category-analysis', 'innerHTML', catHtml || '<p class="text-muted">Aucune dépense ce mois-ci.</p>');
@@ -274,7 +313,7 @@ function loadDashboardData(userId) {
         const bctx = document.getElementById('budget-chart');
         if (bctx) {
             if (budgetChart) budgetChart.destroy();
-            const chartCats = sortedCats.filter(([cat, amount]) => amount > 0);
+            const chartCats = Object.entries(categoriesExpenses).filter(([cat, amount]) => amount > 0).sort((a, b) => b[1] - a[1]);
             if (chartCats.length > 0) budgetChart = new Chart(bctx.getContext('2d'), { type: 'doughnut', data: { labels: chartCats.map(c => c[0]), datasets: [{ data: chartCats.map(c => c[1]), backgroundColor: CHART_PALETTE, borderWidth: 0, hoverOffset: 10 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#F8FAFC', padding: 15 } } }, cutout: '60%' } });
         }
         
