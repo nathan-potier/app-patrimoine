@@ -23,6 +23,14 @@ const formatEuro = new Intl.NumberFormat('fr-FR', { style: 'currency', currency:
 const CHART_PALETTE = ['#3B82F6', '#8B5CF6', '#10B981', '#F59E0B', '#EF4444', '#06B6D4', '#EC4899', '#14B8A6'];
 
 let userCategories = ['Salaire', 'Logement', 'Alimentation', 'Transports', 'Loisirs', 'Autre'];
+let categoryEmojis = {
+    'Salaire': '💰',
+    'Logement': '🏠',
+    'Alimentation': '🍔',
+    'Transports': '🚗',
+    'Loisirs': '🎬',
+    'Autre': '🛍️'
+};
 
 const setEl = (id, prop, val) => { const el = document.getElementById(id); if (el) el[prop] = val; };
 
@@ -44,7 +52,18 @@ const userEmailSpan = document.getElementById('user-email');
 
 let showBoursePercent = false; 
 let currentBourseFilter = 'ALL'; 
+let currentTxCategoryFilter = 'ALL';
 let bourseCash = { PEA: 0, CTO: 0, "A.V.": 0 };
+
+function renderExpressCategories() {
+    const container = document.getElementById('express-cats');
+    if (!container) return;
+    const expenseCats = userCategories.filter(c => c !== 'Salaire');
+    container.innerHTML = expenseCats.map((cat, index) => {
+        const emoji = categoryEmojis[cat] || '📌';
+        return `<button type="button" class="express-cat ${index === 0 ? 'active' : ''}" data-cat="${cat}">${emoji}<span>${cat}</span></button>`;
+    }).join('');
+}
 
 onAuthStateChanged(auth, (user) => {
     if (user) {
@@ -129,7 +148,6 @@ function loadDashboardData(userId) {
     const updateNetWorthAndChart = () => {
         const netWorth = totalLiquidites + totalBourse + totalImmo;
         
-        // CORRECTION DE L'AFFICHAGE DU SOLDE COMPTE COURANT & IMMO
         const liqAmount = document.querySelector('#card-liquidites .amount');
         if (liqAmount) liqAmount.innerText = formatEuro.format(totalLiquidites);
         
@@ -154,6 +172,8 @@ function loadDashboardData(userId) {
     document.getElementById('btn-next-month')?.addEventListener('click', () => { viewedDate = new Date(viewedDate.getFullYear(), viewedDate.getMonth() + 1, 1); renderTransactions(); });
     
     document.getElementById('bourse-filter')?.addEventListener('change', (e) => { currentBourseFilter = e.target.value; if(globalRenderBourse) globalRenderBourse(); });
+    document.getElementById('tx-category-filter')?.addEventListener('change', (e) => { currentTxCategoryFilter = e.target.value; renderTransactions(); });
+
     document.getElementById('btn-toggle-perf')?.addEventListener('click', (e) => {
         showBoursePercent = !showBoursePercent; 
         e.target.innerText = showBoursePercent ? "Afficher en €" : "Afficher en %";
@@ -166,9 +186,18 @@ function loadDashboardData(userId) {
         } else {
             userCategories = ['Salaire', 'Logement', 'Alimentation', 'Transports', 'Loisirs', 'Autre'];
         }
-        const catHtml = userCategories.map(name => `<option value="${name}">${name}</option>`).join('');
+        if (docSnap.exists() && docSnap.data().emojis) {
+            categoryEmojis = { ...categoryEmojis, ...docSnap.data().emojis };
+        }
+        
+        const catHtml = userCategories.map(name => `<option value="${name}">${categoryEmojis[name] || '📌'} ${name}</option>`).join('');
         setEl('tx-category', 'innerHTML', catHtml);
+        
+        const filterHtml = `<option value="ALL">Toutes les catégories</option><option value="Virement">🔄 Virement</option>` + userCategories.map(name => `<option value="${name}">${categoryEmojis[name] || '📌'} ${name}</option>`).join('');
+        setEl('tx-category-filter', 'innerHTML', filterHtml);
+
         renderBudgetsManager();
+        renderExpressCategories();
     });
 
     unsubscribeBourseCash = onSnapshot(doc(db, `users/${userId}/bourse_settings`, 'cash'), (docSnap) => {
@@ -192,12 +221,12 @@ function loadDashboardData(userId) {
 
     unsubscribeBudgets = onSnapshot(query(collection(db, `users/${userId}/budgets`)), (snapshot) => { budgetsMap = {}; snapshot.forEach(d => { budgetsMap[d.data().category] = d.data().limit; }); renderBudgetsManager(); renderTransactions(); });
 
-const renderTransactions = () => {
+    const renderTransactions = () => {
         totalLiquidites = 0; let htmlList = ''; let balances = {};
         userAccountsList.forEach(name => balances[name] = 0);
         let monthIn = 0, monthOut = 0; 
-        let categoriesExpenses = {}; // Dépenses Nettes (Dépenses - Remboursements)
-        let categoriesIncomes = {};  // Pour le Salaire
+        let categoriesExpenses = {}; 
+        let categoriesIncomes = {};  
         let detailedHtmlList = '';
         const viewedMonth = viewedDate.getMonth(); const viewedYear = viewedDate.getFullYear();
         if (document.getElementById('current-month-badge')) { const monthName = viewedDate.toLocaleString('fr-FR', { month: 'long', year: 'numeric' }); setEl('current-month-badge', 'innerText', monthName.charAt(0).toUpperCase() + monthName.slice(1)); }
@@ -224,31 +253,33 @@ const renderTransactions = () => {
             }
 
             if (txDate.getMonth() === viewedMonth && txDate.getFullYear() === viewedYear) {
+                const cat = data.category || 'Autre';
+                
                 if (data.type === 'transfer') {
                     if (data.from_account === "Compte Courant") monthOut += Math.abs(data.amount);
                     if (data.to_account === "Compte Courant") monthIn += Math.abs(data.amount);
                 } else {
-                    const cat = data.category || 'Autre';
                     const absVal = Math.abs(data.amount);
 
-                    if (data.amount > 0) { // C'est un Revenu
+                    if (data.amount > 0) {
                         if (cat === 'Salaire') {
                             monthIn += absVal;
                             categoriesIncomes[cat] = (categoriesIncomes[cat] || 0) + absVal;
                         } else {
-                            // C'EST UN REMBOURSEMENT ! (Déduit des dépenses totales et de la catégorie)
                             monthOut -= absVal;
                             categoriesExpenses[cat] = (categoriesExpenses[cat] || 0) - absVal;
                         }
-                    } else { // C'est une Dépense
+                    } else {
                         monthOut += absVal;
                         categoriesExpenses[cat] = (categoriesExpenses[cat] || 0) + absVal;
                     }
                 }
 
-                const safeData = encodeURIComponent(JSON.stringify({ label: data.label, type: data.type, amount: data.amount, account: data.account, from_account: data.from_account, to_account: data.to_account, category: data.category, frequency: data.frequency || "Ponctuel", dateISO: `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, '0')}-${String(txDate.getDate()).padStart(2, '0')}` }));
-                const isRecurring = data.frequency === 'Mensuel' ? '🔄 Mensuel' : '';
-                detailedHtmlList += `<li><div class="item-details"><span class="item-title">${data.label} <span class="badge">${data.type === 'transfer' ? 'Virement' : (data.category || 'Autre')}</span> ${isRecurring ? `<span class="badge" style="background:#3B82F6;color:white;">${isRecurring}</span>` : ''}</span><span class="item-sub">${dateStr} - ${data.account || (data.from_account + ' ➔ ' + data.to_account)}</span></div><div class="item-actions"><span class="item-value ${data.amount > 0 ? 'text-green' : (data.type === 'transfer' ? 'text-muted' : '')}" style="margin-right: 15px;">${formatEuro.format(data.amount)}</span><button class="action-small edit btn-edit-tx" data-id="${docSnapshot.id}" data-full="${safeData}">✏️</button><button class="action-small delete btn-del-tx" data-id="${docSnapshot.id}">🗑️</button></div></li>`;
+                if (currentTxCategoryFilter === 'ALL' || cat === currentTxCategoryFilter || (data.type === 'transfer' && currentTxCategoryFilter === 'Virement')) {
+                    const safeData = encodeURIComponent(JSON.stringify({ label: data.label, type: data.type, amount: data.amount, account: data.account, from_account: data.from_account, to_account: data.to_account, category: data.category, frequency: data.frequency || "Ponctuel", dateISO: `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, '0')}-${String(txDate.getDate()).padStart(2, '0')}` }));
+                    const isRecurring = data.frequency === 'Mensuel' ? '🔄 Mensuel' : '';
+                    detailedHtmlList += `<li><div class="item-details"><span class="item-title">${data.label} <span class="badge">${data.type === 'transfer' ? 'Virement' : (data.category || 'Autre')}</span> ${isRecurring ? `<span class="badge" style="background:#3B82F6;color:white;">${isRecurring}</span>` : ''}</span><span class="item-sub">${dateStr} - ${data.account || (data.from_account + ' ➔ ' + data.to_account)}</span></div><div class="item-actions"><span class="item-value ${data.amount > 0 ? 'text-green' : (data.type === 'transfer' ? 'text-muted' : '')}" style="margin-right: 15px;">${formatEuro.format(data.amount)}</span><button class="action-small edit btn-edit-tx" data-id="${docSnapshot.id}" data-full="${safeData}">✏️</button><button class="action-small delete btn-del-tx" data-id="${docSnapshot.id}">🗑️</button></div></li>`;
+                }
             }
         });
         
@@ -259,7 +290,6 @@ const renderTransactions = () => {
         setEl('month-in', 'innerText', formatEuro.format(monthIn));
         setEl('month-out', 'innerText', formatEuro.format(monthOut));
 
-        // CAPACITÉ D'ÉPARGNE : Basée EXCLUSIVEMENT sur les budgets cibles définis par l'utilisateur
         const budgetSalaire = budgetsMap['Salaire'] || 0;
         let budgetDepenses = 0;
         Object.entries(budgetsMap).forEach(([cat, limit]) => {
@@ -269,7 +299,6 @@ const renderTransactions = () => {
         setEl('month-rest', 'innerText', formatEuro.format(epargne));
         setEl('month-rest', 'className', epargne >= 0 ? "amount highlight-green" : "amount highlight-red");
 
-        // RESTE À VIVRE RÉEL
         const realizedLabels = new Set();
         globalTxDocs.forEach(t => { const d = t.data(); const dt = parseDate(d.date); if (dt.getMonth() === viewedMonth && dt.getFullYear() === viewedYear && (d.type === 'expense' || (d.type === 'transfer' && d.from_account === 'Compte Courant')) && d.frequency === 'Mensuel') realizedLabels.add(d.label); });
         const now = new Date(); const isHistory = viewedYear < now.getFullYear() || (viewedYear === now.getFullYear() && viewedMonth < now.getMonth());
@@ -282,7 +311,6 @@ const renderTransactions = () => {
         setEl('month-rest-reel', 'className', resteReel >= 0 ? "amount highlight-green" : "amount highlight-red");
         setEl('upcoming-charges', 'innerHTML', recurringCharges.length ? '<strong>Charges à venir :</strong> ' + recurringCharges.map(c => `${c.label}`).join(', ') : '<span class="text-muted">Aucune charge fixe restante.</span>');
 
-        // OÙ VA MON ARGENT ? (Fusion dépenses nettes et revenus)
         const categoriesTotals = { ...categoriesExpenses, ...categoriesIncomes };
         const sortedCats = Object.entries(categoriesTotals).sort((a, b) => b[1] - a[1]);
         Object.keys(budgetsMap).forEach(cat => { if (!sortedCats.some(([c]) => c === cat)) sortedCats.push([cat, 0]); });
@@ -293,7 +321,6 @@ const renderTransactions = () => {
             const limit = budgetsMap[cat] || 0;
             const isIncomeCat = cat === 'Salaire';
             
-            // Ne pas afficher si montant <= 0 et pas de budget cible défini (évite l'encombrement si tu es remboursé à 100%)
             if (amount <= 0 && limit === 0 && !isIncomeCat) return;
 
             let fillClass = 'cat-progress-fill'; let labelRight, width;
@@ -487,7 +514,6 @@ document.querySelector('.action-btn[data-type="transaction"]').addEventListener(
 const expressBtn = document.querySelector('.action-btn[data-type="express"]');
 if (expressBtn) expressBtn.addEventListener('click', () => { if(document.getElementById('express-amount')) document.getElementById('express-amount').value = ''; showModalView(viewExpress); });
 document.querySelectorAll('.back-to-choices').forEach(btn => btn.addEventListener('click', () => showModalView(viewChoice)));
-document.querySelectorAll('.express-cat').forEach(btn => { btn.addEventListener('click', () => { document.querySelectorAll('.express-cat').forEach(b => b.classList.remove('active')); btn.classList.add('active'); }); });
 
 const allForms = [document.getElementById('transaction-form'), document.getElementById('bourse-form'), document.getElementById('immo-form'), document.getElementById('express-form')];
 function closeAndResetModal() { addModal.classList.add('hidden'); setTimeout(() => { showModalView(viewChoice); allForms.forEach(form => { if (form) form.reset(); }); }, 500); }
@@ -595,8 +621,12 @@ document.addEventListener('click', async (e) => {
         e.preventDefault();
         const newCat = prompt("Nom de la nouvelle catégorie ?");
         if (newCat && newCat.trim() !== "" && !userCategories.includes(newCat.trim())) {
-            const updated = [...userCategories, newCat.trim()];
-            await setDoc(doc(db, `users/${user.uid}/settings`, 'categories'), { list: updated }, { merge: true });
+            const cleanCat = newCat.trim();
+            const emojiInput = prompt(`Choisis un emoji pour "${cleanCat}" (ex: 🏋️, 🐶, ✈️, 💊) :`, "📌");
+            const chosenEmoji = (emojiInput && emojiInput.trim() !== "") ? emojiInput.trim() : "📌";
+            const updatedList = [...userCategories, cleanCat];
+            const updatedEmojis = { ...categoryEmojis, [cleanCat]: chosenEmoji };
+            await setDoc(doc(db, `users/${user.uid}/settings`, 'categories'), { list: updatedList, emojis: updatedEmojis }, { merge: true });
         }
         return;
     }
@@ -606,22 +636,38 @@ document.addEventListener('click', async (e) => {
         e.preventDefault();
         const oldCat = btnEditCat.dataset.cat;
         const newCat = prompt(`Renommer la catégorie "${oldCat}" ?\n(Ceci mettra à jour toutes les transactions associées pour garder votre budget exact)`, oldCat);
-        if (newCat && newCat.trim() !== "" && newCat.trim() !== oldCat) {
+        if (newCat && newCat.trim() !== "") {
             const finalCat = newCat.trim();
-            const updated = userCategories.map(c => c === oldCat ? finalCat : c);
-            await setDoc(doc(db, `users/${user.uid}/settings`, 'categories'), { list: updated }, { merge: true });
+            const currentEmoji = categoryEmojis[oldCat] || "📌";
+            const newEmojiInput = prompt(`Modifier l'emoji pour "${finalCat}" ?`, currentEmoji);
+            const finalEmoji = (newEmojiInput && newEmojiInput.trim() !== "") ? newEmojiInput.trim() : currentEmoji;
+
+            const updatedList = userCategories.map(c => c === oldCat ? finalCat : c);
+            const updatedEmojis = { ...categoryEmojis };
+            if (finalCat !== oldCat) delete updatedEmojis[oldCat];
+            updatedEmojis[finalCat] = finalEmoji;
+
+            await setDoc(doc(db, `users/${user.uid}/settings`, 'categories'), { list: updatedList, emojis: updatedEmojis }, { merge: true });
             
-            if (budgetsMap[oldCat]) {
-                await setDoc(doc(db, `users/${user.uid}/budgets`, finalCat), { category: finalCat, limit: budgetsMap[oldCat] });
-                await deleteDoc(doc(db, `users/${user.uid}/budgets`, oldCat));
+            if (finalCat !== oldCat) {
+                if (budgetsMap[oldCat]) {
+                    await setDoc(doc(db, `users/${user.uid}/budgets`, finalCat), { category: finalCat, limit: budgetsMap[oldCat] });
+                    await deleteDoc(doc(db, `users/${user.uid}/budgets`, oldCat));
+                }
+                const txSnap = await getDocs(collection(db, `users/${user.uid}/transactions`));
+                txSnap.forEach(async (d) => {
+                    if (d.data().category === oldCat) await updateDoc(doc(db, `users/${user.uid}/transactions`, d.id), { category: finalCat });
+                });
             }
-            
-            const txSnap = await getDocs(collection(db, `users/${user.uid}/transactions`));
-            txSnap.forEach(async (d) => {
-                if (d.data().category === oldCat) await updateDoc(doc(db, `users/${user.uid}/transactions`, d.id), { category: finalCat });
-            });
-            alert(`Catégorie renommée en "${finalCat}" avec succès !`);
+            alert(`Catégorie mise à jour : ${finalEmoji} ${finalCat}`);
         }
+        return;
+    }
+
+    const expressCatBtn = e.target.closest('.express-cat');
+    if (expressCatBtn) {
+        document.querySelectorAll('.express-cat').forEach(b => b.classList.remove('active'));
+        expressCatBtn.classList.add('active');
         return;
     }
 
@@ -725,48 +771,36 @@ document.addEventListener('click', async (e) => {
 
 
 // ==========================================
-// MODE CONFIDENTIALITÉ (SECOUER POUR FLOUTER)
+// MODE CONFIDENTIALITÉ (DOUBLE-TAP POUR FLOUTER)
 // ==========================================
+
+// 1. On injecte un style global ciblant UNIQUEMENT l'écran principal (Dashboard)
+const privacyStyle = document.createElement('style');
+privacyStyle.innerHTML = `
+    body.privacy-active #dashboard-screen .amount, 
+    body.privacy-active #dashboard-screen .acc-value {
+        filter: blur(12px) !important;
+        opacity: 0.7 !important;
+        transition: filter 0.3s ease, opacity 0.3s ease;
+        user-select: none;
+    }
+`;
+document.head.appendChild(privacyStyle);
+
+// 2. Initialisation dès le chargement
 let isPrivacyMode = localStorage.getItem('mypatrimoine_privacy') === 'true';
+if (isPrivacyMode) document.body.classList.add('privacy-active');
 
-window.applyPrivacyMode = function() {
-    // Sélectionne tous les gros montants du Dashboard
-    const elementsToBlur = document.querySelectorAll('#dashboard-screen .amount, #dashboard-screen .acc-value');
-    elementsToBlur.forEach(el => {
-        if (isPrivacyMode) el.classList.add('privacy-blur');
-        else el.classList.remove('privacy-blur');
-    });
-};
-
+// 3. Fonction pour basculer le mode (sans recharger)
 function togglePrivacyMode() {
     isPrivacyMode = !isPrivacyMode;
     localStorage.setItem('mypatrimoine_privacy', isPrivacyMode);
-    if (window.navigator && window.navigator.vibrate) navigator.vibrate(50); // Petit retour haptique
-    window.applyPrivacyMode();
+    document.body.classList.toggle('privacy-active', isPrivacyMode);
+    if (window.navigator && window.navigator.vibrate) navigator.vibrate(50);
 }
 
-// Détection du mouvement (Secouer le téléphone)
-let lastX = 0, lastY = 0, lastZ = 0;
-let lastUpdate = 0;
-const SHAKE_THRESHOLD = 15; // Sensibilité
+// (Fonction vide pour éviter de casser les anciens appels)
+window.applyPrivacyMode = function() {};
 
-window.addEventListener('devicemotion', (e) => {
-    const current = e.accelerationIncludingGravity;
-    if (!current || current.x === null) return;
-
-    const curTime = Date.now();
-    if ((curTime - lastUpdate) > 100) {
-        const diffTime = curTime - lastUpdate;
-        lastUpdate = curTime;
-        const speed = Math.abs(current.x + current.y + current.z - lastX - lastY - lastZ) / diffTime * 10000;
-
-        if (speed > SHAKE_THRESHOLD * 100) {
-            togglePrivacyMode();
-        }
-        lastX = current.x; lastY = current.y; lastZ = current.z;
-    }
-});
-
-// ASTUCE : Sur certains iPhones récents (iOS 13+), Apple bloque parfois le "secouement" par défaut.
-// On ajoute donc un "Double Tap" (double-clic) sur la grosse carte "Patrimoine Net Total" comme solution de secours parfaite !
+// 4. L'unique déclencheur : Double tap sur la carte "Patrimoine Net Total"
 document.querySelector('.net-worth-card')?.addEventListener('dblclick', togglePrivacyMode);

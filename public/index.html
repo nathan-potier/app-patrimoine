@@ -186,7 +186,13 @@
                 <!-- Colonne Droite : Historique modifiable -->
                 <div class="widget-column">
                     <div class="card list-card">
-                        <h3>Toutes les transactions</h3>
+                        <div class="card-header" style="margin-bottom: 1rem;">
+                            <h3 style="margin-bottom: 0;">Toutes les transactions</h3>
+                            <select id="tx-category-filter" class="styled-select" style="width: auto; padding: 0.5rem 1rem; font-size: 0.9rem;">
+                                <option value="ALL">Toutes les catégories</option>
+                                <option value="Virement">Virement</option>
+                            </select>
+                        </div>
                         <ul id="detailed-tx-list" class="item-list">
                             <p class="text-muted">Chargement...</p>
                         </ul>
