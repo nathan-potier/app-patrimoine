@@ -195,9 +195,9 @@ function loadDashboardData(userId) {
 const renderTransactions = () => {
         totalLiquidites = 0; let htmlList = ''; let balances = {};
         userAccountsList.forEach(name => balances[name] = 0);
-        let monthIn = 0, monthOut = 0;
-        let categoriesExpenses = {}; // Uniquement les dépenses (pour le camembert)
-        let categoriesTotals = {};   // Revenus + Dépenses (pour "Où va mon argent ?")
+        let monthIn = 0, monthOut = 0; 
+        let categoriesExpenses = {}; // Dépenses Nettes (Dépenses - Remboursements)
+        let categoriesIncomes = {};  // Pour le Salaire
         let detailedHtmlList = '';
         const viewedMonth = viewedDate.getMonth(); const viewedYear = viewedDate.getFullYear();
         if (document.getElementById('current-month-badge')) { const monthName = viewedDate.toLocaleString('fr-FR', { month: 'long', year: 'numeric' }); setEl('current-month-badge', 'innerText', monthName.charAt(0).toUpperCase() + monthName.slice(1)); }
@@ -230,16 +230,19 @@ const renderTransactions = () => {
                 } else {
                     const cat = data.category || 'Autre';
                     const absVal = Math.abs(data.amount);
-                    if (!categoriesTotals[cat]) categoriesTotals[cat] = 0;
-                    categoriesTotals[cat] += absVal;
 
-                    if (data.amount > 0) {
-                        monthIn += data.amount;
-                    }
-                    if (data.amount < 0) {
+                    if (data.amount > 0) { // C'est un Revenu
+                        if (cat === 'Salaire') {
+                            monthIn += absVal;
+                            categoriesIncomes[cat] = (categoriesIncomes[cat] || 0) + absVal;
+                        } else {
+                            // C'EST UN REMBOURSEMENT ! (Déduit des dépenses totales et de la catégorie)
+                            monthOut -= absVal;
+                            categoriesExpenses[cat] = (categoriesExpenses[cat] || 0) - absVal;
+                        }
+                    } else { // C'est une Dépense
                         monthOut += absVal;
-                        if (!categoriesExpenses[cat]) categoriesExpenses[cat] = 0;
-                        categoriesExpenses[cat] += absVal;
+                        categoriesExpenses[cat] = (categoriesExpenses[cat] || 0) + absVal;
                     }
                 }
 
@@ -256,13 +259,11 @@ const renderTransactions = () => {
         setEl('month-in', 'innerText', formatEuro.format(monthIn));
         setEl('month-out', 'innerText', formatEuro.format(monthOut));
 
-        // 1. CAPACITÉ D'ÉPARGNE : Salaires prévus (Mensuels) - Dépenses prévues (Mensuelles)
+        // CAPACITÉ D'ÉPARGNE : Basée EXCLUSIVEMENT sur les budgets cibles définis par l'utilisateur
         const budgetSalaire = budgetsMap['Salaire'] || 0;
         let budgetDepenses = 0;
         Object.entries(budgetsMap).forEach(([cat, limit]) => {
-            if (cat !== 'Salaire' && limit > 0) {
-                budgetDepenses += limit;
-            }
+            if (cat !== 'Salaire' && limit > 0) budgetDepenses += limit;
         });
         const epargne = budgetSalaire - budgetDepenses;
         setEl('month-rest', 'innerText', formatEuro.format(epargne));
@@ -281,29 +282,35 @@ const renderTransactions = () => {
         setEl('month-rest-reel', 'className', resteReel >= 0 ? "amount highlight-green" : "amount highlight-red");
         setEl('upcoming-charges', 'innerHTML', recurringCharges.length ? '<strong>Charges à venir :</strong> ' + recurringCharges.map(c => `${c.label}`).join(', ') : '<span class="text-muted">Aucune charge fixe restante.</span>');
 
-        // 2. OÙ VA MON ARGENT ? (Inclut désormais Salaire + toutes les catégories)
+        // OÙ VA MON ARGENT ? (Fusion dépenses nettes et revenus)
+        const categoriesTotals = { ...categoriesExpenses, ...categoriesIncomes };
         const sortedCats = Object.entries(categoriesTotals).sort((a, b) => b[1] - a[1]);
         Object.keys(budgetsMap).forEach(cat => { if (!sortedCats.some(([c]) => c === cat)) sortedCats.push([cat, 0]); });
         sortedCats.sort((a, b) => b[1] - a[1]);
+        
         let catHtml = '';
         sortedCats.forEach(([cat, amount]) => {
             const limit = budgetsMap[cat] || 0;
-            const isIncomeCat = cat === 'Salaire' || (!categoriesExpenses[cat] && amount > 0);
+            const isIncomeCat = cat === 'Salaire';
+            
+            // Ne pas afficher si montant <= 0 et pas de budget cible défini (évite l'encombrement si tu es remboursé à 100%)
+            if (amount <= 0 && limit === 0 && !isIncomeCat) return;
+
             let fillClass = 'cat-progress-fill'; let labelRight, width;
-            if (limit > 0) {
-                const ratio = amount / limit;
-                width = Math.min(100, Math.round(ratio * 100));
+            if (limit > 0) { 
+                const ratio = amount / limit; 
+                width = Math.min(100, Math.max(0, Math.round(ratio * 100))); 
                 if (isIncomeCat) fillClass += ' gauge-green';
-                else if (ratio > 1) fillClass += ' gauge-red';
-                else if (ratio >= 0.8) fillClass += ' gauge-orange';
-                else fillClass += ' gauge-green';
-                labelRight = `${formatEuro.format(amount)} / ${formatEuro.format(limit)}`;
-            } else {
+                else if (ratio > 1) fillClass += ' gauge-red'; 
+                else if (ratio >= 0.8) fillClass += ' gauge-orange'; 
+                else fillClass += ' gauge-green'; 
+                labelRight = `${formatEuro.format(amount)} / ${formatEuro.format(limit)}`; 
+            } else { 
                 const base = isIncomeCat ? monthIn : monthOut;
-                const percentage = base > 0 ? Math.round((amount / base) * 100) : 0;
-                width = Math.min(100, percentage);
+                const percentage = base > 0 ? Math.round((amount / base) * 100) : 0; 
+                width = Math.min(100, Math.max(0, percentage)); 
                 if (isIncomeCat) fillClass += ' gauge-green';
-                labelRight = `${formatEuro.format(amount)} (${percentage}%)`;
+                labelRight = `${formatEuro.format(amount)} (${percentage}%)`; 
             }
             catHtml += `<div style="margin-bottom: 15px;"><div class="cat-header"><span>${cat}</span><span>${labelRight}</span></div><div class="cat-progress-bg"><div class="${fillClass}" style="width: ${width}%"></div></div></div>`;
         });
@@ -319,6 +326,7 @@ const renderTransactions = () => {
         
         updateNetWorthAndChart();
     };
+
 
     unsubscribeTransactions = onSnapshot(query(collection(db, `users/${userId}/transactions`)), (snapshot) => {
         globalTxDocs = snapshot.docs.sort((a, b) => { const timeA = parseDate(a.data().date).getTime(); const timeB = parseDate(b.data().date).getTime(); return timeB - timeA; });
