@@ -231,6 +231,22 @@ function loadDashboardData(userId) {
         const viewedMonth = viewedDate.getMonth(); const viewedYear = viewedDate.getFullYear();
         if (document.getElementById('current-month-badge')) { const monthName = viewedDate.toLocaleString('fr-FR', { month: 'long', year: 'numeric' }); setEl('current-month-badge', 'innerText', monthName.charAt(0).toUpperCase() + monthName.slice(1)); }
 
+        // Repère les opérations déjà enregistrées explicitement sur le mois affiché (pour éviter les doublons de récurrence)
+        const explicitMonthKeys = new Set();
+        globalTxDocs.forEach(docSnapshot => {
+            const d = docSnapshot.data();
+            const dt = parseDate(d.date);
+            if (dt.getMonth() === viewedMonth && dt.getFullYear() === viewedYear) {
+                explicitMonthKeys.add(`${d.type}_${d.label}`);
+            }
+        });
+
+        const projectedRecurringKeys = new Set();
+        const daysInViewedMonth = new Date(viewedYear, viewedMonth + 1, 0).getDate();
+        const now = new Date();
+        const isCurrentMonth = (viewedYear === now.getFullYear() && viewedMonth === now.getMonth());
+        let upcomingFixed = [];
+
         globalTxDocs.forEach(docSnapshot => {
             const data = docSnapshot.data();
             if (data.type === 'transfer') {
@@ -252,13 +268,21 @@ function loadDashboardData(userId) {
                 htmlList += `<li><div class="item-details"><span class="item-title">${data.label} <span class="badge">${accountBadge}${freqTag}</span></span><span class="item-sub">${dateStr}</span></div><div class="item-details right"><span class="item-value ${amountColorClass}">${formatEuro.format(data.amount)}</span></div></li>`;
             }
 
-            if (txDate.getMonth() === viewedMonth && txDate.getFullYear() === viewedYear) {
+            const isSameMonth = (txDate.getMonth() === viewedMonth && txDate.getFullYear() === viewedYear);
+            const isAfterStartMonth = (viewedYear > txDate.getFullYear()) || (viewedYear === txDate.getFullYear() && viewedMonth > txDate.getMonth());
+            const recurringKey = `${data.type}_${data.label}`;
+            const isProjectedRecurring = !isSameMonth && isAfterStartMonth && data.frequency === 'Mensuel' && !explicitMonthKeys.has(recurringKey) && !projectedRecurringKeys.has(recurringKey);
+
+            if (isSameMonth || isProjectedRecurring) {
+                if (isProjectedRecurring) projectedRecurringKeys.add(recurringKey);
+
                 const cat = data.category || 'Autre';
-                
-                if (data.type === 'transfer') {
-                    if (data.from_account === "Compte Courant") monthOut += Math.abs(data.amount);
-                    if (data.to_account === "Compte Courant") monthIn += Math.abs(data.amount);
-                } else {
+                const displayDay = Math.min(txDate.getDate(), daysInViewedMonth);
+                const displayDate = isSameMonth ? txDate : new Date(viewedYear, viewedMonth, displayDay);
+                const displayDateStr = displayDate.toLocaleDateString('fr-FR');
+
+                // Les virements ne comptent plus comme des dépenses ni des revenus
+                if (data.type !== 'transfer') {
                     const absVal = Math.abs(data.amount);
 
                     if (data.amount > 0) {
@@ -272,13 +296,16 @@ function loadDashboardData(userId) {
                     } else {
                         monthOut += absVal;
                         categoriesExpenses[cat] = (categoriesExpenses[cat] || 0) + absVal;
+                        if (data.frequency === 'Mensuel' && isCurrentMonth && displayDay > now.getDate()) {
+                            upcomingFixed.push(`${data.label} (${displayDay}/${String(viewedMonth + 1).padStart(2, '0')})`);
+                        }
                     }
                 }
 
-                if (currentTxCategoryFilter === 'ALL' || cat === currentTxCategoryFilter || (data.type === 'transfer' && currentTxCategoryFilter === 'Virement')) {
+                if (currentTxCategoryFilter === 'ALL' || (data.type !== 'transfer' && cat === currentTxCategoryFilter) || (data.type === 'transfer' && currentTxCategoryFilter === 'Virement')) {
                     const safeData = encodeURIComponent(JSON.stringify({ label: data.label, type: data.type, amount: data.amount, account: data.account, from_account: data.from_account, to_account: data.to_account, category: data.category, frequency: data.frequency || "Ponctuel", dateISO: `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, '0')}-${String(txDate.getDate()).padStart(2, '0')}` }));
                     const isRecurring = data.frequency === 'Mensuel' ? '🔄 Mensuel' : '';
-                    detailedHtmlList += `<li><div class="item-details"><span class="item-title">${data.label} <span class="badge">${data.type === 'transfer' ? 'Virement' : (data.category || 'Autre')}</span> ${isRecurring ? `<span class="badge" style="background:#3B82F6;color:white;">${isRecurring}</span>` : ''}</span><span class="item-sub">${dateStr} - ${data.account || (data.from_account + ' ➔ ' + data.to_account)}</span></div><div class="item-actions"><span class="item-value ${data.amount > 0 ? 'text-green' : (data.type === 'transfer' ? 'text-muted' : '')}" style="margin-right: 15px;">${formatEuro.format(data.amount)}</span><button class="action-small edit btn-edit-tx" data-id="${docSnapshot.id}" data-full="${safeData}">✏️</button><button class="action-small delete btn-del-tx" data-id="${docSnapshot.id}">🗑️</button></div></li>`;
+                    detailedHtmlList += `<li><div class="item-details"><span class="item-title">${data.label} <span class="badge">${data.type === 'transfer' ? 'Virement' : (data.category || 'Autre')}</span> ${isRecurring ? `<span class="badge" style="background:#3B82F6;color:white;">${isRecurring}</span>` : ''}</span><span class="item-sub">${displayDateStr} - ${data.account || (data.from_account + ' ➔ ' + data.to_account)}</span></div><div class="item-actions"><span class="item-value ${data.amount > 0 ? 'text-green' : (data.type === 'transfer' ? 'text-muted' : '')}" style="margin-right: 15px;">${formatEuro.format(data.amount)}</span><button class="action-small edit btn-edit-tx" data-id="${docSnapshot.id}" data-full="${safeData}">✏️</button><button class="action-small delete btn-del-tx" data-id="${docSnapshot.id}">🗑️</button></div></li>`;
                 }
             }
         });
@@ -299,17 +326,11 @@ function loadDashboardData(userId) {
         setEl('month-rest', 'innerText', formatEuro.format(epargne));
         setEl('month-rest', 'className', epargne >= 0 ? "amount highlight-green" : "amount highlight-red");
 
-        const realizedLabels = new Set();
-        globalTxDocs.forEach(t => { const d = t.data(); const dt = parseDate(d.date); if (dt.getMonth() === viewedMonth && dt.getFullYear() === viewedYear && (d.type === 'expense' || (d.type === 'transfer' && d.from_account === 'Compte Courant')) && d.frequency === 'Mensuel') realizedLabels.add(d.label); });
-        const now = new Date(); const isHistory = viewedYear < now.getFullYear() || (viewedYear === now.getFullYear() && viewedMonth < now.getMonth());
-        let recurringCharges = [];
-        if (!isHistory) { globalTxDocs.forEach(t => { const d = t.data(); if ((d.type === 'expense' || (d.type === 'transfer' && d.from_account === 'Compte Courant')) && d.frequency === 'Mensuel' && !realizedLabels.has(d.label)) recurringCharges.push({ label: d.label, amount: Math.abs(d.amount), day: parseDate(d.date).getDate() }); }); }
-        const chargesRestantes = recurringCharges.reduce((s, c) => s + c.amount, 0);
-        
-        const resteReel = monthIn - monthOut - chargesRestantes;
+        // Les charges récurrentes étant déjà intégrées dans monthOut, pas de double déduction
+        const resteReel = monthIn - monthOut;
         setEl('month-rest-reel', 'innerText', formatEuro.format(resteReel));
         setEl('month-rest-reel', 'className', resteReel >= 0 ? "amount highlight-green" : "amount highlight-red");
-        setEl('upcoming-charges', 'innerHTML', recurringCharges.length ? '<strong>Charges à venir :</strong> ' + recurringCharges.map(c => `${c.label}`).join(', ') : '<span class="text-muted">Aucune charge fixe restante.</span>');
+        setEl('upcoming-charges', 'innerHTML', upcomingFixed.length ? '<strong>Charges fixes à passer :</strong> ' + upcomingFixed.join(', ') : '<span class="text-muted">Aucune charge fixe restante.</span>');
 
         const categoriesTotals = { ...categoriesExpenses, ...categoriesIncomes };
         const sortedCats = Object.entries(categoriesTotals).sort((a, b) => b[1] - a[1]);
